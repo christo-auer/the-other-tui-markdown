@@ -1,5 +1,11 @@
 # Unreleased
 
+- Fix a panic (`slice_index_fail` in `Converter::handle_end`) when a link
+  label contained an embedded line break (hard break, a `Text` event with an
+  embedded `\n`, or inline HTML spanning a newline). Such breaks are now
+  collapsed to a space instead of committing the current line, and the
+  link-closing logic clamps its saved span/column positions defensively.
+
 # 0.2.0 - 2026-09-25
 
 - Add mouse/hit-testing support: `into_document*` functions return a

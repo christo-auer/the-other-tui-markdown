@@ -603,6 +603,14 @@ impl<'r> Converter<'r> {
                     self.append_to_code_block(&s);
                     return;
                 }
+                // Inside a link label, never commit the line: that would
+                // invalidate the span index recorded in `link_span_start`.
+                // Treat embedded newlines as plain whitespace instead.
+                if self.pending_link_url.is_some() {
+                    let collapsed = s.replace('\n', " ");
+                    self.push_span(collapsed, style);
+                    return;
+                }
                 let mut lines = s.split('\n').peekable();
                 while let Some(line) = lines.next() {
                     self.push_span(line, style);
@@ -650,6 +658,12 @@ impl<'r> Converter<'r> {
                 if self.is_metadata() || self.in_image || self.is_table_context() {
                     return;
                 }
+                // Inside a link label, never commit the line: that would
+                // invalidate the span index recorded in `link_span_start`.
+                if self.pending_link_url.is_some() {
+                    self.push_span(" ", self.current_style());
+                    return;
+                }
                 self.commit_line();
             }
 
@@ -675,11 +689,18 @@ impl<'r> Converter<'r> {
                 self.push_element(ElementKind::Html);
                 let style = self.theme().html;
                 let s = html.into_string();
-                let mut iter = s.split('\n').peekable();
-                while let Some(line) = iter.next() {
-                    self.push_span(line.trim_end_matches('\r'), style);
-                    if iter.peek().is_some() {
-                        self.commit_line();
+                // Inside a link label, never commit the line: that would
+                // invalidate the span index recorded in `link_span_start`.
+                if self.pending_link_url.is_some() {
+                    let collapsed = s.replace('\r', "").replace('\n', " ");
+                    self.push_span(collapsed, style);
+                } else {
+                    let mut iter = s.split('\n').peekable();
+                    while let Some(line) = iter.next() {
+                        self.push_span(line.trim_end_matches('\r'), style);
+                        if iter.peek().is_some() {
+                            self.commit_line();
+                        }
                     }
                 }
                 self.pop_element();
@@ -1098,11 +1119,22 @@ impl<'r> Converter<'r> {
             TagEnd::Link => {
                 self.inline_stack.pop();
                 let url = self.pending_link_url.take().unwrap_or_default();
-                let col_start = self.link_col_start.take().unwrap_or(0);
+                // Clamp against the current buffers: if a line was committed
+                // while the link was open (e.g. via a bug in event handling),
+                // these saved positions could otherwise be out of range.
+                let col_start = self
+                    .link_col_start
+                    .take()
+                    .unwrap_or(0)
+                    .min(self.current_col);
                 // Collect the alt-text spans pushed to current_spans since
                 // Tag::Link opened (not spans from earlier in the same line).
                 if let Some(f) = &self.renderer.link {
-                    let start = self.link_span_start.take().unwrap_or(0);
+                    let start = self
+                        .link_span_start
+                        .take()
+                        .unwrap_or(0)
+                        .min(self.current_spans.len());
                     // Drain only the spans belonging to this link.
                     let link_spans: Vec<_> = self.current_spans.drain(start..).collect();
                     let alt: String = link_spans.iter().map(|s| s.content.as_ref()).collect();
@@ -1125,7 +1157,11 @@ impl<'r> Converter<'r> {
                         self.emit_span(span);
                     }
                 } else {
-                    let start = self.link_span_start.take().unwrap_or(0);
+                    let start = self
+                        .link_span_start
+                        .take()
+                        .unwrap_or(0)
+                        .min(self.current_spans.len());
                     let alt: String = self.current_spans[start..]
                         .iter()
                         .map(|s| s.content.as_ref())
@@ -1620,6 +1656,50 @@ mod tests {
         convert_with("[x](https://test.org)", &renderer);
         CAPTURED.with(|c| received_url = c.borrow().clone());
         assert_eq!(received_url, "https://test.org");
+    }
+
+    #[test]
+    fn link_label_with_hard_break_default() {
+        // Regression: a hard break inside a link label used to commit the
+        // current line, invalidating `link_span_start` and panicking in
+        // `TagEnd::Link`.
+        let p = plain_text(&convert("[line one  \nline two](https://example.com)"));
+        assert!(p.contains("line one"), "first half of label missing: {p}");
+        assert!(p.contains("line two"), "second half of label missing: {p}");
+        assert!(p.contains("https://example.com"), "url missing: {p}");
+    }
+
+    #[test]
+    fn link_label_with_hard_break_custom_renderer() {
+        let renderer = RendererBuilder::new()
+            .with_link(|alt, url| vec![Span::raw(format!("[{alt}]({url})"))])
+            .build();
+        let p = plain_text(&convert_with(
+            "[line one  \nline two](https://example.com)",
+            &renderer,
+        ));
+        assert!(
+            p.contains("[line one line two](https://example.com)"),
+            "label not collapsed correctly: {p}"
+        );
+    }
+
+    #[test]
+    fn link_label_with_embedded_text_newline_default() {
+        // Regression: pulldown-cmark can emit a single Text event containing
+        // an embedded '\n' (e.g. inside a link label spanning lines).
+        let p = plain_text(&convert("[a\nb](https://example.com)"));
+        assert!(p.contains("a"));
+        assert!(p.contains("b"));
+        assert!(p.contains("https://example.com"));
+    }
+
+    #[test]
+    fn link_label_with_inline_html_newline_default() {
+        // Regression: inline HTML containing a newline inside a link label
+        // used to commit the line and invalidate `link_span_start`.
+        let p = plain_text(&convert("[a<br>\nb](https://example.com)"));
+        assert!(p.contains("https://example.com"), "url missing: {p}");
     }
 
     #[test]
