@@ -1,4 +1,4 @@
-This is a **vibe-codeed makeshift** replacement for [tui-markdown](https://docs.rs/tui-markdown/latest/tui_markdown/) until development picks up again.
+This repository is **archived**. Please consider using other maintained markdown rendering crates, e.g., [tui-markdown](https://github.com/joshka/tui-markdown)
 
 Nothing else to see here yet.
 
